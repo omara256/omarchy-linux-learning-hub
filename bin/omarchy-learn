@@ -12,7 +12,7 @@ import datetime
 from pathlib import Path
 
 # Paths
-HOME = os.environ.get("HOME", str(Path.home()))
+HOME = os.environ.get("OMARCHY_LEARN_HOME") or os.environ.get("HOME", str(Path.home()))
 REAL_FILE = os.path.realpath(__file__)
 PLUGIN_DIR = os.path.dirname(os.path.dirname(REAL_FILE))
 DATA_DIR = os.path.join(PLUGIN_DIR, "data")
@@ -48,6 +48,7 @@ def load_progress():
             "version": 2,
             "curriculumMode": "48",
             "barStyle": "percent",
+            "labRunMode": "ask",
             "streak": 1,
             "lastActiveDate": "",
             "completed": {}
@@ -59,6 +60,8 @@ def load_progress():
                 data = {}
             data.setdefault("version", 2)
             data.setdefault("curriculumMode", "48")
+            data.setdefault("barStyle", "percent")
+            data.setdefault("labRunMode", "ask")
             data.setdefault("streak", 1)
             data.setdefault("lastActiveDate", "")
             data.setdefault("completed", {})
@@ -67,6 +70,8 @@ def load_progress():
         return {
             "version": 2,
             "curriculumMode": "48",
+            "barStyle": "percent",
+            "labRunMode": "ask",
             "streak": 1,
             "lastActiveDate": "",
             "completed": {}
@@ -319,7 +324,47 @@ def cmd_verify(data, query):
         print(f"\n{C_RED}✕ Verification check FAILED.{C_RESET} Verify configuration or prerequisites and try again.")
         sys.exit(1)
 
-def cmd_run(data, query):
+def resolve_lab_mode(data, topic, mode_override=None, remember=False):
+    if mode_override in ["sandbox", "cwd"]:
+        if remember:
+            data["labRunMode"] = mode_override
+            save_progress(data)
+        return mode_override
+
+    saved_mode = data.get("labRunMode", "ask")
+    if saved_mode in ["sandbox", "cwd"]:
+        return saved_mode
+
+    if not sys.stdin.isatty():
+        return "sandbox"
+
+    cwd = os.getcwd()
+    print(f"\n{C_CYAN}Choose lab environment for Day {topic['day']}: {topic['title']}{C_RESET}")
+    print(f"  {C_GREEN}[1]{C_RESET} Sandbox {C_DIM}(isolated temp dir, auto-cleaned on exit — Recommended){C_RESET}")
+    print(f"  {C_YELLOW}[2]{C_RESET} Working directory {C_DIM}({cwd}){C_RESET}")
+    try:
+        choice = input("Select [1/2] (Enter = Sandbox, 'q' to cancel): ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.")
+        sys.exit(0)
+
+    if choice in ["q", "quit", "cancel", "c"]:
+        print("Cancelled.")
+        sys.exit(0)
+    elif choice in ["2", "cwd", "w", "workdir", "local"]:
+        chosen = "cwd"
+    elif choice in ["", "1", "s", "sandbox"]:
+        chosen = "sandbox"
+    else:
+        print(f"{C_RED}Error:{C_RESET} Invalid choice '{choice}'.")
+        sys.exit(1)
+
+    if remember:
+        data["labRunMode"] = chosen
+        save_progress(data)
+    return chosen
+
+def cmd_run(data, query, mode_override=None, remember=False):
     mode = data.get("curriculumMode", "48")
     topics = load_topics(mode)
     topic = find_topic(query, topics)
@@ -327,9 +372,33 @@ def cmd_run(data, query):
         print(f"{C_RED}Error:{C_RESET} Topic '{query}' not found.")
         sys.exit(1)
 
+    lab_mode = resolve_lab_mode(data, topic, mode_override=mode_override, remember=remember)
     runner_script = os.path.join(PLUGIN_DIR, "bin", "run-lab.sh")
-    print(f"🚀 Launching lab for {C_BOLD}Day {topic['day']}: {topic['title']}{C_RESET}...")
-    subprocess.Popen([runner_script, topic["title"], topic["cmd"]])
+    mode_badge = "Sandbox" if lab_mode == "sandbox" else f"Working Directory ({os.getcwd()})"
+    print(f"🚀 Launching lab ({mode_badge}) for {C_BOLD}Day {topic['day']}: {topic['title']}{C_RESET}...")
+
+    args = [runner_script, "--mode", lab_mode]
+    if lab_mode == "cwd":
+        args.extend(["--workdir", os.getcwd()])
+    args.extend(["--", topic["title"], topic["cmd"]])
+    subprocess.Popen(args, start_new_session=True)
+
+def cmd_lab_mode(data, new_mode=None):
+    current = data.get("labRunMode", "ask")
+    if not new_mode:
+        print(f"Current lab run mode: {C_BOLD}{current}{C_RESET}")
+        print("Options: ask (prompt each time), sandbox (isolated temp dir), cwd (current working directory)")
+        print("To change: omarchy-learn lab-mode <ask|sandbox|cwd>")
+        return
+
+    norm = new_mode.strip().lower()
+    if norm not in ["ask", "sandbox", "cwd"]:
+        print(f"{C_RED}Error:{C_RESET} Invalid lab mode '{new_mode}'. Choose 'ask', 'sandbox', or 'cwd'.")
+        sys.exit(1)
+
+    data["labRunMode"] = norm
+    save_progress(data)
+    print(f"{C_GREEN}✔ Lab run mode set to '{norm}'.{C_RESET}")
 
 def cmd_mode(data, new_mode=None):
     current = data.get("curriculumMode", "48")
@@ -404,7 +473,9 @@ def print_help():
     {C_GREEN}today{C_RESET}                 Display today's 4 daily focus tasks
     {C_GREEN}list{C_RESET} [track]          List all topics (optional filter: linux, sysadmin, security)
     {C_GREEN}show{C_RESET} <day|id>         Show complete details, flags breakdown, and checklist
-    {C_GREEN}run{C_RESET} <day|id>          Launch terminal practice session for topic
+    {C_GREEN}run{C_RESET} <day|id>          Launch terminal practice session (prompts: sandbox vs working dir)
+                          Flags: --sandbox (-s), --cwd (-w), --remember
+    {C_GREEN}lab-mode{C_RESET} [mode]       View or set lab environment mode (ask, sandbox, cwd)
     {C_GREEN}verify{C_RESET} <day|id>       Run automated verification check and auto-complete if passed
     {C_GREEN}done{C_RESET} <day|id>         Mark a task completed
     {C_GREEN}undone{C_RESET} <day|id>       Mark a task uncompleted
@@ -451,10 +522,26 @@ def main():
             sys.exit(1)
         cmd_verify(data, sys.argv[2])
     elif sub in ["run", "lab", "practice"]:
-        if len(sys.argv) < 3:
+        rest = sys.argv[2:]
+        mode_override = None
+        remember = False
+        query_parts = []
+        for arg in rest:
+            if arg in ["--sandbox", "-s"]:
+                mode_override = "sandbox"
+            elif arg in ["--cwd", "-w", "--workdir"]:
+                mode_override = "cwd"
+            elif arg in ["--remember", "-r"]:
+                remember = True
+            else:
+                query_parts.append(arg)
+        if not query_parts:
             print(f"{C_RED}Error:{C_RESET} Provide a day number or topic ID (e.g. omarchy-learn run 1)")
             sys.exit(1)
-        cmd_run(data, sys.argv[2])
+        cmd_run(data, " ".join(query_parts), mode_override=mode_override, remember=remember)
+    elif sub in ["lab-mode", "labmode"]:
+        new_mode = sys.argv[2] if len(sys.argv) > 2 else None
+        cmd_lab_mode(data, new_mode)
     elif sub in ["mode", "switch"]:
         new_mode = sys.argv[2] if len(sys.argv) > 2 else None
         cmd_mode(data, new_mode)

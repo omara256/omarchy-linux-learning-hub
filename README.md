@@ -12,8 +12,9 @@ An interactive learning and daily task tracking bar widget designed for **Omarch
   - **48-Day Intensive Track**: Core Linux fundamentals, SysAdmin, and Cyber Security hardening.
   - **90-Day Full DevOps & Cyber Roadmap**: 6 comprehensive phases (Foundations, Scripting, SysAdmin, Networking, Hardening, and Forensics/Incident Response).
   - Switch anytime from the UI header pill or CLI.
--  **1-Click Terminal Practice Labs**:
-  - Hit **`Run`** (or press `r`) on any topic to instantly launch an interactive practice session in your terminal (`foot`) with pre-staged commands, colorful headers, and an active shell.
+-  **1-Click Terminal Practice Labs (Sandbox or Working Directory)**:
+  - Hit **`Run`** (or press `r`) on any topic to choose between an isolated **Sandbox** (`/tmp/omarchy-learn-sandbox-XXXXXX`, auto-cleaned on exit — recommended) or your **Working Directory**, then practice in your terminal (`foot`) with pre-staged commands, colorful headers, and Up-arrow history.
+  - Toggle the header **`Lab: Ask / Sandbox / Working Dir`** pill anytime to remember or change your default.
 -  **Automated Verification ("Check My Work")**:
   - Non-destructive automated tests (`verify-task.sh` or the UI `Verify` button) check real system configuration and auto-complete verified tasks!
 - 💡 **Interactive Syntax Breakdown**:
@@ -107,8 +108,13 @@ omarchy-learn today
 # Inspect full details and syntax breakdown of a topic (by day or ID)
 omarchy-learn show 1
 
-# Launch interactive terminal practice lab
+# Launch interactive terminal practice lab (prompts: Sandbox vs Working Directory)
 omarchy-learn run 1
+omarchy-learn run 1 --sandbox
+omarchy-learn run 1 --cwd
+
+# Configure default lab environment (ask | sandbox | cwd)
+omarchy-learn lab-mode sandbox
 
 # Run automated verification check on system state
 omarchy-learn verify 1

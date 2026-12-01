@@ -4,7 +4,8 @@
 
 set -euo pipefail
 
-PROGRESS_FILE="${HOME}/.config/omarchy/linux-learning/progress.json"
+BASE_HOME="${OMARCHY_LEARN_HOME:-$HOME}"
+PROGRESS_FILE="${BASE_HOME}/.config/omarchy/linux-learning/progress.json"
 
 TODAY=$(date +%Y-%m-%d)
 STREAK=1

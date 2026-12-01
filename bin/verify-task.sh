@@ -103,7 +103,7 @@ case "$TASK_ID" in
     which ping >/dev/null
     ;;
   ssh_remote_administration)
-    test -d ~/.ssh
+    test -d "${OMARCHY_LEARN_HOME:-$HOME}/.ssh"
     ;;
   sys_resource_monitoring)
     uptime >/dev/null

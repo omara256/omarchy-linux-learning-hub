@@ -16,11 +16,18 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  readonly property string pluginDir: Quickshell.env("HOME") + "/.config/omarchy/plugins/learn.linux"
+  readonly property string pluginDir: {
+    var resolved = Qt.resolvedUrl(".").toString()
+    if (resolved.indexOf("file://") === 0) {
+      return resolved.slice(7).replace(/\/$/, "")
+    }
+    return Quickshell.env("HOME") + "/.config/omarchy/plugins/learn.linux"
+  }
   readonly property string storagePath: Quickshell.env("HOME") + "/.config/omarchy/linux-learning/progress.json"
 
   property string curriculumMode: "48" // "48" or "90"
   property string barStyle: "percent" // "percent", "streak", "detailed"
+  property string labRunMode: "ask" // "ask", "sandbox", "cwd"
   property string filterStatus: "all" // "all", "incomplete", "completed"
   property string activeTab: "daily"
   property string searchQuery: ""
@@ -28,6 +35,19 @@ Panel {
   property string lastActiveDate: ""
   property bool confirmReset: false
   property int selectedIndex: 0
+  property bool _ignoreNextActivate: false
+
+  property bool runPromptOpen: false
+  property string pendingRunTitle: ""
+  property string pendingRunCmd: ""
+  property int runPromptSelection: 0 // 0: sandbox, 1: cwd, 2: cancel
+  property bool runPromptRemember: false
+
+  onOpenedChanged: {
+    if (!opened) {
+      root.runPromptOpen = false
+    }
+  }
 
   property var completedMap: ({})
   property var explainMap: ({})
@@ -144,8 +164,54 @@ Panel {
     Quickshell.execDetached(["wl-copy", cmd])
   }
 
+  function launchLab(title, cmd, mode) {
+    if (mode === "cwd") {
+      Quickshell.execDetached([root.pluginDir + "/bin/run-lab.sh", "--mode", "cwd", "--workdir", Quickshell.env("HOME"), "--", title, cmd])
+    } else {
+      Quickshell.execDetached([root.pluginDir + "/bin/run-lab.sh", "--mode", "sandbox", "--", title, cmd])
+    }
+  }
+
   function runInTerminal(title, cmd) {
-    Quickshell.execDetached([root.pluginDir + "/bin/run-lab.sh", title, cmd])
+    if (root.labRunMode === "sandbox" || root.labRunMode === "cwd") {
+      root.launchLab(title, cmd, root.labRunMode)
+      return
+    }
+    root.pendingRunTitle = title
+    root.pendingRunCmd = cmd
+    root.runPromptSelection = 0
+    root.runPromptRemember = false
+    root.runPromptOpen = true
+    Qt.callLater(function() {
+      if (root.runPromptOpen) runPromptOverlay.forceActiveFocus()
+    })
+  }
+
+  function confirmRunPrompt(choiceMode) {
+    if (choiceMode === "sandbox" || choiceMode === "cwd") {
+      if (root.runPromptRemember) {
+        root.labRunMode = choiceMode
+        saveProgress()
+      }
+      root.runPromptOpen = false
+      root.launchLab(root.pendingRunTitle, root.pendingRunCmd, choiceMode)
+    } else {
+      root.runPromptOpen = false
+    }
+    Qt.callLater(function() {
+      if (root.opened && !root.runPromptOpen) keyCatcher.forceActiveFocus()
+    })
+  }
+
+  function cycleLabRunMode() {
+    if (root.labRunMode === "ask") {
+      root.labRunMode = "sandbox"
+    } else if (root.labRunMode === "sandbox") {
+      root.labRunMode = "cwd"
+    } else {
+      root.labRunMode = "ask"
+    }
+    saveProgress()
   }
 
   function verifyTask(id) {
@@ -187,7 +253,8 @@ Panel {
     var exportPath = Quickshell.env("HOME") + "/Documents/MY_LINUX_JOURNEY.md"
     Quickshell.execDetached([
       "bash", "-c",
-      "mkdir -p \"$HOME/Documents\" && cat << 'EOF' > \"" + exportPath + "\"\n" + md + "\nEOF\nwl-copy \"" + exportPath + "\"\nnotify-send -a 'Linux Learning Hub' 'Journey Exported' 'Saved to " + exportPath + " (path copied to clipboard)'"
+      "mkdir -p \"$HOME/Documents\" && printf '%s\\n' \"$1\" > \"$2\" && wl-copy \"$2\" && notify-send -a 'Linux Learning Hub' 'Journey Exported' \"Saved to $2 (path copied to clipboard)\"",
+      "_", md, exportPath
     ])
   }
 
@@ -204,6 +271,7 @@ Panel {
       version: 2,
       curriculumMode: root.curriculumMode,
       barStyle: root.barStyle,
+      labRunMode: root.labRunMode,
       streak: root.streak,
       lastActiveDate: root.lastActiveDate,
       completed: root.completedMap
@@ -228,6 +296,9 @@ Panel {
         if (data.barStyle) {
           root.barStyle = data.barStyle
         }
+        if (data.labRunMode === "ask" || data.labRunMode === "sandbox" || data.labRunMode === "cwd") {
+          root.labRunMode = data.labRunMode
+        }
       }
     } catch (e) {
       root.completedMap = {}
@@ -241,7 +312,10 @@ Panel {
     atomicWrites: true
     printErrors: false
     onLoaded: root.loadProgress(text())
-    onLoadFailed: root.loadProgress("{}")
+    onLoadFailed: {
+      Quickshell.execDetached(["mkdir", "-p", Quickshell.env("HOME") + "/.config/omarchy/linux-learning"])
+      root.loadProgress("{}")
+    }
     onFileChanged: reload()
   }
 
@@ -291,14 +365,14 @@ Panel {
     bar: root.bar
     open: root.opened
     centerOnBar: false
-    focusTarget: searchInput
+    focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(560))
     contentHeight: panel.fittedContentHeight(mainCol.implicitHeight + Style.space(24), Style.space(680))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: searchInput.activeFocus
+      blocked: searchInput.activeFocus || root.runPromptOpen
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -311,15 +385,26 @@ Panel {
       }
 
       onActivateRequested: function() {
+        if (root._ignoreNextActivate) {
+          root._ignoreNextActivate = false
+          return
+        }
         if (root.visibleTopics.length > 0 && root.selectedIndex >= 0 && root.selectedIndex < root.visibleTopics.length) {
           root.toggleTask(root.visibleTopics[root.selectedIndex].id)
         }
       }
 
       onReturnRequested: function() {
+        root._ignoreNextActivate = true
         if (root.visibleTopics.length > 0 && root.selectedIndex >= 0 && root.selectedIndex < root.visibleTopics.length) {
           var item = root.visibleTopics[root.selectedIndex]
           root.runInTerminal(item.title, item.cmd)
+        }
+      }
+
+      onDeleteRequested: function() {
+        if (root.visibleTopics.length > 0 && root.selectedIndex >= 0 && root.selectedIndex < root.visibleTopics.length) {
+          root.toggleExpand(root.visibleTopics[root.selectedIndex].id)
         }
       }
 
@@ -451,33 +536,71 @@ Panel {
                   }
                 }
 
-                // Curriculum Mode Switcher Pill
-                Rectangle {
+                // Mode Switchers Row (Lab Environment + Curriculum Mode)
+                Row {
                   anchors.right: parent.right
-                  implicitWidth: modeText.implicitWidth + Style.space(10)
-                  implicitHeight: modeText.implicitHeight + Style.space(4)
-                  radius: Style.cornerRadius
-                  color: modeArea.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
-                  border.width: 1
-                  border.color: Qt.darker(root.foreground, 2.2)
+                  spacing: Style.space(4)
 
-                  Text {
-                    id: modeText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: (root.curriculumMode === "90" ? "90 Days ▾" : "48 Days ▾")
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption - 1
-                    font.bold: true
-                    color: Commons.Color.accent
+                  // Lab Execution Mode Pill
+                  Rectangle {
+                    implicitWidth: labModeText.implicitWidth + Style.space(10)
+                    implicitHeight: labModeText.implicitHeight + Style.space(4)
+                    radius: Style.cornerRadius
+                    color: labModeArea.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+                    border.width: 1
+                    border.color: root.labRunMode === "sandbox" ? Commons.Color.accent : Qt.darker(root.foreground, 2.2)
+
+                    Text {
+                      id: labModeText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: {
+                        if (root.labRunMode === "sandbox") return "🛡 Sandbox ▾"
+                        if (root.labRunMode === "cwd") return "📁 Working Dir ▾"
+                        return "🛡 Lab: Ask ▾"
+                      }
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption - 1
+                      font.bold: true
+                      color: root.labRunMode === "cwd" ? root.foreground : Commons.Color.accent
+                    }
+
+                    MouseArea {
+                      id: labModeArea
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.cycleLabRunMode()
+                    }
                   }
 
-                  MouseArea {
-                    id: modeArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.toggleCurriculumMode()
+                  // Curriculum Mode Switcher Pill
+                  Rectangle {
+                    implicitWidth: modeText.implicitWidth + Style.space(10)
+                    implicitHeight: modeText.implicitHeight + Style.space(4)
+                    radius: Style.cornerRadius
+                    color: modeArea.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
+                    border.width: 1
+                    border.color: Qt.darker(root.foreground, 2.2)
+
+                    Text {
+                      id: modeText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: (root.curriculumMode === "90" ? "90 Days ▾" : "48 Days ▾")
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption - 1
+                      font.bold: true
+                      color: Commons.Color.accent
+                    }
+
+                    MouseArea {
+                      id: modeArea
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.toggleCurriculumMode()
+                    }
                   }
                 }
               }
@@ -1446,6 +1569,277 @@ Panel {
                   root.resetAll()
                 } else {
                   root.confirmReset = true
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // --- LAB ENVIRONMENT PROMPT OVERLAY ---
+      Rectangle {
+        id: runPromptOverlay
+        anchors.fill: parent
+        z: 100
+        visible: root.runPromptOpen
+        color: Util.alpha(Commons.Color.background, 0.78)
+        focus: root.runPromptOpen
+
+        Keys.onPressed: function(event) {
+          if (!root.runPromptOpen) return
+          if (event.key === Qt.Key_Escape) {
+            root.confirmRunPrompt("cancel")
+            event.accepted = true
+          } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Backtab) {
+            root.runPromptSelection = (root.runPromptSelection + 2) % 3
+            event.accepted = true
+          } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Tab) {
+            root.runPromptSelection = (root.runPromptSelection + 1) % 3
+            event.accepted = true
+          } else if (event.key === Qt.Key_1 || event.text === "s" || event.text === "S") {
+            root.confirmRunPrompt("sandbox")
+            event.accepted = true
+          } else if (event.key === Qt.Key_2 || event.text === "w" || event.text === "W") {
+            root.confirmRunPrompt("cwd")
+            event.accepted = true
+          } else if (event.key === Qt.Key_Space) {
+            root.runPromptRemember = !root.runPromptRemember
+            event.accepted = true
+          } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (root.runPromptSelection === 0) root.confirmRunPrompt("sandbox")
+            else if (root.runPromptSelection === 1) root.confirmRunPrompt("cwd")
+            else root.confirmRunPrompt("cancel")
+            event.accepted = true
+          }
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: root.confirmRunPrompt("cancel")
+        }
+
+        Rectangle {
+          id: promptCard
+          width: Math.min(parent.width - Style.space(32), Style.space(450))
+          implicitHeight: promptCol.implicitHeight + Style.space(28)
+          anchors.centerIn: parent
+          radius: Style.cornerRadius
+          color: Commons.Color.popups ? Commons.Color.popups.background : Commons.Color.background
+          border.width: 1
+          border.color: Commons.Color.accent
+
+          MouseArea {
+            anchors.fill: parent
+            onClicked: {}
+          }
+
+          Column {
+            id: promptCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(14)
+            spacing: Style.space(10)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Choose Lab Environment"
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+              color: root.foreground
+              width: parent.width
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: root.pendingRunTitle
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              color: Commons.Color.accent
+              elide: Text.ElideRight
+              width: parent.width
+            }
+
+            Rectangle {
+              width: parent.width
+              implicitHeight: promptCmdText.implicitHeight + Style.space(10)
+              radius: Style.space(4)
+              color: Qt.darker(Commons.Color.background, 1.3)
+              border.width: 1
+              border.color: Qt.darker(root.foreground, 2.8)
+
+              Text {
+                id: promptCmdText
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: Style.space(6)
+                textFormat: Text.PlainText
+                text: "$ " + root.pendingRunCmd
+                font.family: "monospace"
+                font.pixelSize: Style.font.caption - 1
+                color: root.foreground
+                elide: Text.ElideRight
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: parent.width
+              wrapMode: Text.WordWrap
+              text: "Sandbox runs inside an isolated temp directory (auto-cleaned on exit) so commands like mkdir, >, and cd ~ never alter your working directory. Working Directory runs directly in " + Quickshell.env("HOME") + "."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 1
+              color: root.dim
+            }
+
+            // Remember choice checkbox
+            Item {
+              width: parent.width
+              implicitHeight: rememberRow.implicitHeight
+
+              Row {
+                id: rememberRow
+                spacing: Style.space(8)
+
+                Rectangle {
+                  width: Style.space(16)
+                  height: Style.space(16)
+                  radius: Style.space(3)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.runPromptRemember ? Commons.Color.accent : "transparent"
+                  border.width: 1.5
+                  border.color: root.runPromptRemember ? Commons.Color.accent : Qt.darker(root.foreground, 1.6)
+
+                  Text {
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: "✔"
+                    visible: root.runPromptRemember
+                    color: Commons.Color.background
+                    font.bold: true
+                    font.pixelSize: Style.font.caption - 2
+                  }
+                }
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: "Remember my choice (change anytime in header)"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 1
+                  color: root.foreground
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.runPromptRemember = !root.runPromptRemember
+              }
+            }
+
+            // Action Buttons
+            Row {
+              anchors.right: parent.right
+              spacing: Style.space(8)
+
+              // Sandbox Button (Recommended)
+              Rectangle {
+                implicitWidth: sbBtnText.implicitWidth + Style.space(16)
+                implicitHeight: sbBtnText.implicitHeight + Style.space(10)
+                radius: Style.cornerRadius
+                color: (root.runPromptSelection === 0 || sbBtnArea.containsMouse)
+                  ? Commons.Color.accent
+                  : Style.selectedFillFor(root.foreground, Commons.Color.accent)
+                border.width: 1
+                border.color: Commons.Color.accent
+
+                Text {
+                  id: sbBtnText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: "🛡 Sandbox (Recommended)"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  color: (root.runPromptSelection === 0 || sbBtnArea.containsMouse)
+                    ? Commons.Color.background
+                    : Commons.Color.accent
+                }
+
+                MouseArea {
+                  id: sbBtnArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: root.runPromptSelection = 0
+                  onClicked: root.confirmRunPrompt("sandbox")
+                }
+              }
+
+              // Working Directory Button
+              Rectangle {
+                implicitWidth: cwdBtnText.implicitWidth + Style.space(16)
+                implicitHeight: cwdBtnText.implicitHeight + Style.space(10)
+                radius: Style.cornerRadius
+                color: (root.runPromptSelection === 1 || cwdBtnArea.containsMouse)
+                  ? Style.hoverFillFor(root.foreground, Commons.Color.accent)
+                  : "transparent"
+                border.width: 1
+                border.color: root.runPromptSelection === 1 ? Commons.Color.accent : Qt.darker(root.foreground, 2.0)
+
+                Text {
+                  id: cwdBtnText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: "📁 Working Dir"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  color: root.foreground
+                }
+
+                MouseArea {
+                  id: cwdBtnArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: root.runPromptSelection = 1
+                  onClicked: root.confirmRunPrompt("cwd")
+                }
+              }
+
+              // Cancel Button
+              Rectangle {
+                implicitWidth: cancelBtnText.implicitWidth + Style.space(14)
+                implicitHeight: cancelBtnText.implicitHeight + Style.space(10)
+                radius: Style.cornerRadius
+                color: (root.runPromptSelection === 2 || cancelBtnArea.containsMouse)
+                  ? Style.hoverFillFor(root.foreground, Commons.Color.accent)
+                  : "transparent"
+                border.width: 1
+                border.color: root.runPromptSelection === 2 ? Commons.Color.accent : Qt.darker(root.foreground, 2.4)
+
+                Text {
+                  id: cancelBtnText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: "Cancel"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  color: root.dim
+                }
+
+                MouseArea {
+                  id: cancelBtnArea
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onEntered: root.runPromptSelection = 2
+                  onClicked: root.confirmRunPrompt("cancel")
                 }
               }
             }
