@@ -127,6 +127,8 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 SANDBOX_HOME="/home/sandbox"
+SANDBOX_HOST_UID=$(id -u)
+SANDBOX_HOST_GID=$(id -g)
 
 if [ "$MODE" = "sandbox" ]; then
   if ! command -v bwrap >/dev/null 2>&1; then
@@ -134,12 +136,53 @@ if [ "$MODE" = "sandbox" ]; then
     exit 1
   fi
   SANDBOX_DIR=$(mktemp -d /tmp/omarchy-learn-sandbox-XXXXXX)
-  if [ -f "$REAL_HOME/.bashrc" ]; then
-    cp "$REAL_HOME/.bashrc" "$SANDBOX_DIR/.bashrc" 2>/dev/null || printf '# Sandbox .bashrc\n' > "$SANDBOX_DIR/.bashrc"
-  else
-    printf '# Sandbox .bashrc\n' > "$SANDBOX_DIR/.bashrc"
-  fi
-  RC_FILE="$SANDBOX_DIR/.lab_rc"
+  SANDBOX_HOME_DIR="$SANDBOX_DIR/home"
+  SANDBOX_ETC_DIR="$SANDBOX_DIR/etc"
+  SANDBOX_LOG_DIR="$SANDBOX_DIR/varlog"
+  mkdir -p "$SANDBOX_HOME_DIR" "$SANDBOX_ETC_DIR" "$SANDBOX_LOG_DIR"
+
+  # Clean, self-contained shell startup file (never copies host ~/.bashrc)
+  cat << 'SBASHRC' > "$SANDBOX_HOME_DIR/.bashrc"
+# Clean Omarchy Learning Lab Sandbox .bashrc
+[[ $- != *i* ]] && return
+
+shopt -s histappend checkwinsize
+HISTCONTROL=ignoreboth
+HISTSIZE=1000
+HISTFILESIZE=2000
+
+alias ls='ls --color=auto'
+alias ll='ls -la'
+alias la='ls -A'
+alias grep='grep --color=auto'
+SBASHRC
+
+  # Synthetic /etc and /var/log files so lessons never inspect host accounts, mounts, or logs
+  cat << PASSWD_EOF > "$SANDBOX_ETC_DIR/passwd"
+root:x:0:0:root:/root:/bin/bash
+nobody:x:65534:65534:nobody:/:/usr/bin/nologin
+sandbox:x:${SANDBOX_HOST_UID}:${SANDBOX_HOST_GID}:Sandbox Learner:${SANDBOX_HOME}:/bin/bash
+PASSWD_EOF
+  cat << GROUP_EOF > "$SANDBOX_ETC_DIR/group"
+root:x:0:
+nobody:x:65534:
+sandbox:x:${SANDBOX_HOST_GID}:
+GROUP_EOF
+  printf '127.0.0.1\tlocalhost omarchy-lab\n::1\t\tlocalhost omarchy-lab\n' > "$SANDBOX_ETC_DIR/hosts"
+  printf '# Sandbox resolver (network isolated)\nnameserver 127.0.0.53\n' > "$SANDBOX_ETC_DIR/resolv.conf"
+  printf '# Sample /etc/fstab (sandbox)\nUUID=00000000-0000-0000-0000-000000000000\t/\text4\tdefaults,noatime\t0 1\n' > "$SANDBOX_ETC_DIR/fstab"
+  cat << 'SAMPLELOG' > "$SANDBOX_LOG_DIR/pacman.log"
+[2026-12-01T09:00:00+0000] [PACMAN] Running 'pacman -Syu'
+[2026-12-01T09:00:05+0000] [ALPM] upgraded linux (6.11.1-arch1 -> 6.11.2-arch1)
+[2026-12-01T09:01:12+0000] [PACMAN] Running 'pacman -S bubblewrap'
+SAMPLELOG
+  cat << 'SAMPLEAUTH' > "$SANDBOX_LOG_DIR/sample.log"
+Dec 07 12:00:01 omarchy-lab systemd[1]: Started Omarchy practice lab.
+Dec 07 12:00:02 omarchy-lab sshd[42]: Failed password for invalid user guest from 192.0.2.10 port 51234 ssh2
+Dec 07 12:00:03 omarchy-lab kernel: error: sample diagnostic message for grep practice
+SAMPLEAUTH
+
+  RC_FILE="$SANDBOX_HOME_DIR/.lab_rc"
 else
   RC_FILE=$(mktemp /tmp/omarchy-learn-rc-XXXXXX.sh)
   export OMARCHY_LAB_TITLE="$TITLE"
@@ -157,7 +200,7 @@ if [ "$OMARCHY_LAB_MODE" = "sandbox" ]; then
   cd "$HOME"
   _omarchy_lab_sandbox_prompt() {
     if [[ "${PS1:-}" != *"[sandbox]"* ]]; then
-      PS1="[sandbox] ${PS1:-\w \$ }"
+      PS1='[sandbox] \u@\h:\w\$ '
     fi
   }
   _omarchy_lab_sandbox_prompt
@@ -168,7 +211,7 @@ if [ "$OMARCHY_LAB_MODE" = "sandbox" ]; then
   else
     PROMPT_COMMAND="_omarchy_lab_sandbox_prompt"
   fi
-  MODE_LABEL=$'\033[1;32m🛡️  SANDBOX\033[0m \033[0;90m(isolated bwrap namespace — read-only root, no net/sudo, auto-cleaned on exit)\033[0m'
+  MODE_LABEL=$'\033[1;32m🛡️  SANDBOX\033[0m \033[0;90m(isolated bwrap namespace — minimal runtime, no host data/net/sudo, auto-cleaned)\033[0m'
 else
   [ -f "$OMARCHY_LAB_REAL_HOME/.bashrc" ] && source "$OMARCHY_LAB_REAL_HOME/.bashrc" 2>/dev/null || true
 
@@ -201,33 +244,75 @@ history -s "$OMARCHY_LAB_CMD" 2>/dev/null || true
 RCEOF
 
 if [ "$MODE" = "sandbox" ]; then
+  # Mount only minimal runtime paths and synthetic lesson files (never full / bind)
   BWRAP_ARGS=(
-    --ro-bind / /
+    --ro-bind /usr /usr
+  )
+  for d in bin sbin lib lib64; do
+    if [ -L "/$d" ]; then
+      BWRAP_ARGS+=(--symlink "$(readlink "/$d")" "/$d")
+    elif [ -d "/$d" ]; then
+      BWRAP_ARGS+=(--ro-bind "/$d" "/$d")
+    fi
+  done
+
+  BWRAP_ARGS+=(
     --dev /dev
     --proc /proc
-    --tmpfs /tmp
-    --tmpfs /var/tmp
-    --tmpfs /run
-    --tmpfs /home
-    --tmpfs /root
+    --dir /etc
   )
-  if [ -d "$REAL_HOME" ] && [ "$REAL_HOME" != "/" ] && [[ "$REAL_HOME" != /home/* ]] && [ "$REAL_HOME" != "/home" ]; then
-    BWRAP_ARGS+=(--tmpfs "$REAL_HOME")
+  for ef in ld.so.cache ld.so.conf ld.so.conf.d nsswitch.conf localtime os-release issue services protocols terminfo ca-certificates; do
+    if [ -e "/etc/$ef" ]; then
+      BWRAP_ARGS+=(--ro-bind "/etc/$ef" "/etc/$ef")
+    fi
+  done
+  if [ -d /etc/ssl ]; then
+    BWRAP_ARGS+=(--dir /etc/ssl)
+    for sf in openssl.cnf certs cert.pem; do
+      if [ -e "/etc/ssl/$sf" ]; then
+        BWRAP_ARGS+=(--ro-bind "/etc/ssl/$sf" "/etc/ssl/$sf")
+      fi
+    done
   fi
+  if [ -e /etc/pam.d/system-auth ]; then
+    BWRAP_ARGS+=(--dir /etc/pam.d --ro-bind /etc/pam.d/system-auth /etc/pam.d/system-auth)
+  fi
+
   BWRAP_ARGS+=(
+    --symlink /proc/self/mounts /etc/mtab
+    --ro-bind "$SANDBOX_ETC_DIR/passwd" /etc/passwd
+    --ro-bind "$SANDBOX_ETC_DIR/group" /etc/group
+    --ro-bind "$SANDBOX_ETC_DIR/hosts" /etc/hosts
+    --ro-bind "$SANDBOX_ETC_DIR/resolv.conf" /etc/resolv.conf
+    --ro-bind "$SANDBOX_ETC_DIR/fstab" /etc/fstab
+    --dir /var
+    --dir /var/log
+    --ro-bind "$SANDBOX_LOG_DIR/pacman.log" /var/log/pacman.log
+    --ro-bind "$SANDBOX_LOG_DIR/sample.log" /var/log/sample.log
+    --tmpfs /var/tmp
+    --chmod 1777 /var/tmp
+    --tmpfs /run
+    --tmpfs /tmp
+    --chmod 1777 /tmp
+    --dir /mnt
+    --dir /media
+    --dir /opt
+    --dir /srv
+    --dir /root
+    --dir /home
     --dir "$SANDBOX_HOME"
-    --bind "$SANDBOX_DIR" "$SANDBOX_HOME"
+    --bind "$SANDBOX_HOME_DIR" "$SANDBOX_HOME"
     --chdir "$SANDBOX_HOME"
     --unshare-all
     --hostname omarchy-lab
     --cap-drop ALL
     --die-with-parent
     --clearenv
-    --setenv PATH "${PATH:-/usr/local/bin:/usr/bin:/bin}"
+    --setenv PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     --setenv TERM "${TERM:-xterm-256color}"
     --setenv LANG "${LANG:-C.UTF-8}"
-    --setenv USER "${USER:-sandbox}"
-    --setenv LOGNAME "${LOGNAME:-${USER:-sandbox}}"
+    --setenv USER "sandbox"
+    --setenv LOGNAME "sandbox"
     --setenv SHELL "/bin/bash"
     --setenv HOME "$SANDBOX_HOME"
     --setenv HISTFILE "$SANDBOX_HOME/.bash_history"
