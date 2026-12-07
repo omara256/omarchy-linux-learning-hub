@@ -46,7 +46,7 @@ case "$TASK_ID" in
     which tar >/dev/null && which gzip >/dev/null
     ;;
   process_management)
-    pgrep -l bash >/dev/null 2>&1 || true
+    pgrep -x bash >/dev/null 2>&1 || ps -eo comm= | grep -qx bash
     ;;
   job_control)
     which nohup >/dev/null
@@ -61,7 +61,7 @@ case "$TASK_ID" in
     uname -r >/dev/null
     ;;
   systemd_service_control)
-    systemctl is-active --quiet dbus 2>/dev/null || systemctl is-active --quiet NetworkManager 2>/dev/null || true
+    systemctl is-active --quiet dbus 2>/dev/null || systemctl is-active --quiet NetworkManager 2>/dev/null
     ;;
   systemd_custom_unit)
     test -d /etc/systemd/system
@@ -85,7 +85,7 @@ case "$TASK_ID" in
     test -r /etc/fstab
     ;;
   storage_lvm)
-    which lvs >/dev/null 2>&1 || true
+    command -v lvs >/dev/null 2>&1
     ;;
   storage_health_smart)
     which df >/dev/null
@@ -121,7 +121,7 @@ case "$TASK_ID" in
     test -d /etc/pam.d
     ;;
   fail2ban_protection)
-    which fail2ban-client >/dev/null 2>&1 || true
+    command -v fail2ban-client >/dev/null 2>&1
     ;;
   file_integrity_monitoring)
     which sha256sum >/dev/null
@@ -130,35 +130,36 @@ case "$TASK_ID" in
     which find >/dev/null
     ;;
   auditd_system_logging)
-    which auditctl >/dev/null 2>&1 || true
+    command -v auditctl >/dev/null 2>&1
     ;;
   apparmor_mac)
-    which aa-status >/dev/null 2>&1 || true
+    command -v aa-status >/dev/null 2>&1
     ;;
   selinux_foundations)
-    true
+    command -v sestatus >/dev/null 2>&1 || test -d /sys/fs/selinux
     ;;
   network_recon_nmap)
-    which nmap >/dev/null 2>&1 || true
+    command -v nmap >/dev/null 2>&1
     ;;
   packet_capture_tcpdump)
-    which tcpdump >/dev/null 2>&1 || true
+    command -v tcpdump >/dev/null 2>&1
     ;;
   rootkit_malware_detection)
-    which rkhunter >/dev/null 2>&1 || which chkrootkit >/dev/null 2>&1 || true
+    command -v rkhunter >/dev/null 2>&1 || command -v chkrootkit >/dev/null 2>&1
     ;;
   vpn_wireguard_tunnels)
-    which wg >/dev/null 2>&1 || true
+    command -v wg >/dev/null 2>&1
     ;;
   tls_crypto_openssl)
     which openssl >/dev/null
     ;;
   container_security)
-    which docker >/dev/null 2>&1 || which podman >/dev/null 2>&1 || true
+    command -v docker >/dev/null 2>&1 || command -v podman >/dev/null 2>&1
     ;;
   *)
-    # For any 90-day day_XX or other tasks, test default check
-    true
+    # Tasks without an implemented automated check must not report success
+    echo "No automated verification check implemented for task '$TASK_ID'." >&2
+    exit 2
     ;;
 esac
 

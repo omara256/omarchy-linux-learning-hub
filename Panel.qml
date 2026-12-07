@@ -151,12 +151,16 @@ Panel {
     root.expandedMap = copy
   }
 
-  function setVerifiedStatus(id, passed) {
+  function setVerifiedStatus(id, statusOrPassed) {
     var copy = {}
     for (var k in root.verifiedMap) {
       copy[k] = root.verifiedMap[k]
     }
-    copy[id] = passed ? "passed" : "failed"
+    if (typeof statusOrPassed === "string") {
+      copy[id] = statusOrPassed
+    } else {
+      copy[id] = statusOrPassed ? "passed" : "failed"
+    }
     root.verifiedMap = copy
   }
 
@@ -325,9 +329,11 @@ Panel {
     onExited: function(exitCode, exitStatus) {
       if (exitCode === 0 && currentTaskId) {
         root.markCompleted(currentTaskId)
-        root.setVerifiedStatus(currentTaskId, true)
+        root.setVerifiedStatus(currentTaskId, "passed")
+      } else if (exitCode === 2 && currentTaskId) {
+        root.setVerifiedStatus(currentTaskId, "unavailable")
       } else if (currentTaskId) {
-        root.setVerifiedStatus(currentTaskId, false)
+        root.setVerifiedStatus(currentTaskId, "failed")
       }
     }
   }
@@ -1256,11 +1262,12 @@ Panel {
                       radius: Style.cornerRadius
                       color: {
                         if (card.verifyStatus === "passed") return "#285c3f"
+                        if (card.verifyStatus === "unavailable") return "#5c4a1f"
                         if (card.verifyStatus === "failed") return "#752222"
                         return verArea.containsMouse ? Style.hoverFillFor(root.foreground, Commons.Color.accent) : "transparent"
                       }
                       border.width: 1
-                      border.color: card.verifyStatus === "passed" ? "#285c3f" : (card.verifyStatus === "failed" ? "#752222" : Qt.darker(root.foreground, 2.4))
+                      border.color: card.verifyStatus === "passed" ? "#285c3f" : (card.verifyStatus === "unavailable" ? "#5c4a1f" : (card.verifyStatus === "failed" ? "#752222" : Qt.darker(root.foreground, 2.4)))
 
                       Text {
                         id: verText
@@ -1268,12 +1275,13 @@ Panel {
                         textFormat: Text.PlainText
                         text: {
                           if (card.verifyStatus === "passed") return "✔ Verified!"
+                          if (card.verifyStatus === "unavailable") return "⚠ No Auto Check"
                           if (card.verifyStatus === "failed") return "✕ Check Failed"
                           return " Verify Check"
                         }
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption - 2
-                        color: (card.verifyStatus === "passed" || card.verifyStatus === "failed") ? "#ffffff" : root.dim
+                        color: (card.verifyStatus === "passed" || card.verifyStatus === "unavailable" || card.verifyStatus === "failed") ? "#ffffff" : root.dim
                       }
 
                       MouseArea {
@@ -1689,7 +1697,7 @@ Panel {
               textFormat: Text.PlainText
               width: parent.width
               wrapMode: Text.WordWrap
-              text: "Sandbox runs inside an isolated temp directory (auto-cleaned on exit) so commands like mkdir, >, and cd ~ never alter your working directory. Working Directory runs directly in " + Quickshell.env("HOME") + "."
+              text: "Sandbox runs inside an isolated bubblewrap namespace (read-only system, isolated home/network/PIDs, no privilege escalation, auto-cleaned on exit). Working Directory runs directly on your system in " + Quickshell.env("HOME") + "."
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption - 1
               color: root.dim

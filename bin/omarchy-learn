@@ -320,6 +320,10 @@ def cmd_verify(data, query):
     if res.returncode == 0:
         print(f"\n{C_GREEN}✔ Verification check PASSED!{C_RESET}")
         cmd_done(data, query, mark=True)
+    elif res.returncode == 2:
+        print(f"\n{C_YELLOW}⚠ No automated verification check is implemented for this task.{C_RESET}")
+        print(f"Complete the practice manually, then run: omarchy-learn done {topic['day']}")
+        sys.exit(2)
     else:
         print(f"\n{C_RED}✕ Verification check FAILED.{C_RESET} Verify configuration or prerequisites and try again.")
         sys.exit(1)
@@ -340,7 +344,7 @@ def resolve_lab_mode(data, topic, mode_override=None, remember=False):
 
     cwd = os.getcwd()
     print(f"\n{C_CYAN}Choose lab environment for Day {topic['day']}: {topic['title']}{C_RESET}")
-    print(f"  {C_GREEN}[1]{C_RESET} Sandbox {C_DIM}(isolated temp dir, auto-cleaned on exit — Recommended){C_RESET}")
+    print(f"  {C_GREEN}[1]{C_RESET} Sandbox {C_DIM}(isolated bwrap namespace: read-only root, no net/sudo, auto-cleaned — Recommended){C_RESET}")
     print(f"  {C_YELLOW}[2]{C_RESET} Working directory {C_DIM}({cwd}){C_RESET}")
     try:
         choice = input("Select [1/2] (Enter = Sandbox, 'q' to cancel): ").strip().lower()
@@ -387,7 +391,7 @@ def cmd_lab_mode(data, new_mode=None):
     current = data.get("labRunMode", "ask")
     if not new_mode:
         print(f"Current lab run mode: {C_BOLD}{current}{C_RESET}")
-        print("Options: ask (prompt each time), sandbox (isolated temp dir), cwd (current working directory)")
+        print("Options: ask (prompt each time), sandbox (isolated bwrap namespace), cwd (current working directory)")
         print("To change: omarchy-learn lab-mode <ask|sandbox|cwd>")
         return
 

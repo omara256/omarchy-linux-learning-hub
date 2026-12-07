@@ -13,7 +13,7 @@ An interactive learning and daily task tracking bar widget designed for **Omarch
   - **90-Day Full DevOps & Cyber Roadmap**: 6 comprehensive phases (Foundations, Scripting, SysAdmin, Networking, Hardening, and Forensics/Incident Response).
   - Switch anytime from the UI header pill or CLI.
 -  **1-Click Terminal Practice Labs (Sandbox or Working Directory)**:
-  - Hit **`Run`** (or press `r`) on any topic to choose between an isolated **Sandbox** (`/tmp/omarchy-learn-sandbox-XXXXXX`, auto-cleaned on exit — recommended) or your **Working Directory**, then practice in your terminal (`foot`) with pre-staged commands, colorful headers, and Up-arrow history.
+  - Hit **`Run`** (or press `r`) on any topic to choose between an isolated **Sandbox** (`bwrap` namespace: read-only root, isolated home/network/PIDs, no privilege escalation, auto-cleaned on exit — recommended) or your **Working Directory**, then practice in your terminal (`foot`) with pre-staged commands, colorful headers, and Up-arrow history.
   - Toggle the header **`Lab: Ask / Sandbox / Working Dir`** pill anytime to remember or change your default.
 -  **Automated Verification ("Check My Work")**:
   - Non-destructive automated tests (`verify-task.sh` or the UI `Verify` button) check real system configuration and auto-complete verified tasks!
